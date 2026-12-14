@@ -1,9 +1,11 @@
 import base64
 import json
+import os
 import tempfile
 import threading
 import unittest
 import urllib.request
+from unittest import mock
 from datetime import date, datetime, timezone
 from http.server import ThreadingHTTPServer
 
@@ -19,13 +21,14 @@ from alexa_speech import (
     next_school_day,
     school_year,
 )
-from application import AccountStore, AlexaSkill, OAuthAccountLinking
+from application import AccountStore, AlexaSkill, EcoleDirecteService, OAuthAccountLinking
 from alexa_verify import AlexaRequestVerifier, AlexaVerificationError
 from oauth_server import (
     OAuthHandler,
     alexa_access_token,
     oauth_from_env,
     redirect_uris_from_env,
+    verifier_from_env,
 )
 
 TODAY = date(2026, 11, 2)  # lundi
@@ -46,6 +49,13 @@ TIMETABLE = {
 
 def b64(text):
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def without_public_site(test):
+    """Ignore DOMAIN / ECO_TO_ALEXA_PUBLIC_URL du .env (install.sh lance les tests avec)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("DOMAIN", "ECO_TO_ALEXA_PUBLIC_URL")}
+    return mock.patch.dict(os.environ, env, clear=True)(test)
 
 
 class SpeechTests(unittest.TestCase):
@@ -177,9 +187,18 @@ class AlexaSkillFlowTests(unittest.TestCase):
         return {"request": {"type": "IntentRequest",
                             "intent": {"name": name, "slots": slots or {}}}}
 
+    @without_public_site
     def test_missing_token_asks_for_account_linking(self):
         response = self.skill.handle(None, self.intent("GetHomeworkIntent"))
         self.assertEqual(response["response"]["card"], {"type": "LinkAccount"})
+
+    def test_missing_token_points_to_the_site_when_domain_is_known(self):
+        with mock.patch.dict(os.environ, {"DOMAIN": "ecole.example.test",
+                                          "ECO_TO_ALEXA_PUBLIC_URL": ""}):
+            response = self.skill.handle(None, self.intent("GetHomeworkIntent"))
+        card = response["response"]["card"]
+        self.assertEqual(card["type"], "Simple")
+        self.assertIn("https://ecole.example.test", card["content"])
 
     def test_launch_keeps_session_open(self):
         response = self.skill.handle(self.token, {"request": {"type": "LaunchRequest"}})
@@ -212,6 +231,25 @@ class AlexaSkillFlowTests(unittest.TestCase):
         self.assertIsNotNone(skill._service_for(self.user_id))
 
 
+class HomeworkEndpointTests(unittest.TestCase):
+    def test_homework_uses_the_summary_endpoint(self):
+        # L'endpoint daté cahierdetexte/AAAA-MM-JJ.awp est refusé par École Directe.
+        class Client:
+            student_id = "123"
+            endpoints = []
+
+            def get(self, endpoint, **params):
+                self.endpoints.append(endpoint)
+                return {"code": 200, "data": {"2026-11-03": [
+                    {"matiere": "ANGLAIS", "effectue": False}]}}
+
+        client = Client()
+        result = EcoleDirecteService(client).homework(date(2026, 11, 3))
+        self.assertEqual(client.endpoints, ["Eleves/123/cahierdetexte.awp?verbe=get"])
+        self.assertIn("En Anglais : un travail est à faire.",
+                      describe_homework(result, date(2026, 11, 3), TODAY))
+
+
 class AlexaEnvelopeTests(unittest.TestCase):
     def envelope(self, timestamp="2026-11-02T08:30:00Z", app="amzn1.ask.skill.test"):
         return {
@@ -235,6 +273,7 @@ class AlexaEnvelopeTests(unittest.TestCase):
         with self.assertRaises(AlexaVerificationError):
             verifier.verify({}, b"", self.envelope("2026-11-02T08:00:00Z"))
 
+    @without_public_site
     def test_webhook_answers_over_http(self):
         # Régression : le corps était lu deux fois et la requête restait bloquée.
         with tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False) as tmp:
@@ -264,6 +303,28 @@ class AlexaEnvelopeTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             store.close()
+
+
+class MultiSkillTests(unittest.TestCase):
+    def envelope(self, app):
+        return {"context": {"System": {"application": {"applicationId": app}}},
+                "request": {"timestamp": datetime.now(timezone.utc).isoformat()}}
+
+    def test_extra_skill_ids_are_accepted_and_others_refused(self):
+        verifier = verifier_from_env({
+            "ALEXA_SKILL_ID": "amzn1.ask.skill.main",
+            "ALEXA_EXTRA_SKILL_IDS": "amzn1.ask.skill.dev, amzn1.ask.skill.autre",
+        })
+        self.assertTrue(verifier.verify_signature)
+        for app in ("amzn1.ask.skill.main", "amzn1.ask.skill.dev", "amzn1.ask.skill.autre"):
+            verifier._check_skill_id(self.envelope(app))
+        with self.assertRaises(AlexaVerificationError):
+            verifier._check_skill_id(self.envelope("amzn1.ask.skill.inconnue"))
+
+    def test_single_skill_id_still_works(self):
+        verifier = verifier_from_env({"ALEXA_SKILL_ID": "amzn1.ask.skill.main"})
+        self.assertEqual(verifier.skill_ids, {"amzn1.ask.skill.main"})
+        self.assertIsNone(verifier_from_env({}))
 
 
 class OAuthConfigTests(unittest.TestCase):

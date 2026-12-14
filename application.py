@@ -734,10 +734,11 @@ class EcoleDirecteService:
         )
 
     def homework(self, day: date) -> dict[str, Any]:
-        # L'endpoint daté renvoie le contenu détaillé de chaque devoir.
-        return self.client.get(
-            self._student_endpoint(f"cahierdetexte/{day.isoformat()}.awp?verbe=get")
-        )
+        # Résumé des devoirs indexé par date : describe_homework n'en garde que
+        # le jour demandé. L'endpoint daté (cahierdetexte/AAAA-MM-JJ.awp) est
+        # refusé par École Directe avec un avertissement d'activité suspecte
+        # (constaté le 14/12/2026 avec un compte réel) : ne pas le réutiliser.
+        return self.upcoming_homework()
 
     def absences(self) -> dict[str, Any]:
         return self.client.get(self._student_endpoint("viescolaire.awp?verbe=get"))

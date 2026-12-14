@@ -67,7 +67,13 @@ def oauth_from_env(store: AccountStore, env: Mapping[str, str]) -> OAuthAccountL
 
 def verifier_from_env(env: Mapping[str, str]) -> AlexaRequestVerifier | None:
     """Retourne None tant que ALEXA_SKILL_ID n'est pas défini : /alexa reste fermé."""
-    skill_id = env.get("ALEXA_SKILL_ID", "").strip()
+    # Skill principale + skills supplémentaires (séparées par des virgules).
+    skill_id = ",".join(
+        value for value in (
+            env.get("ALEXA_SKILL_ID", "").strip(),
+            env.get("ALEXA_EXTRA_SKILL_IDS", "").strip(),
+        ) if value
+    )
     if not skill_id:
         return None
     unsigned = env.get("ECO_TO_ALEXA_ALLOW_UNSIGNED_LOCAL", "0") == "1"

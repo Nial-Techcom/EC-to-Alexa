@@ -136,7 +136,10 @@ class AlexaRequestVerifier:
         roots: list[x509.Certificate] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if not skill_id:
+        # Plusieurs skills peuvent partager ce serveur : identifiants séparés
+        # par des virgules (ALEXA_SKILL_ID + ALEXA_EXTRA_SKILL_IDS).
+        self.skill_ids = frozenset(part.strip() for part in skill_id.split(",") if part.strip())
+        if not self.skill_ids:
             raise ValueError("ALEXA_SKILL_ID est requis pour accepter des requêtes Alexa.")
         self.skill_id = skill_id
         self.verify_signature = verify_signature
@@ -164,7 +167,7 @@ class AlexaRequestVerifier:
         ).get("applicationId") or ((envelope.get("session") or {}).get("application") or {}).get(
             "applicationId"
         )
-        if application_id != self.skill_id:
+        if application_id not in self.skill_ids:
             raise AlexaVerificationError("Identifiant de skill inattendu.")
 
     def _check_timestamp(self, envelope: dict[str, Any]) -> None:
